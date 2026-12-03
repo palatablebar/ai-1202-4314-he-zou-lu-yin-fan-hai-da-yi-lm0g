@@ -9,10 +9,40 @@ def delivery_view(selected, position):
     return contract | ranking | provenance
 
 
+def total_quote_chars(choices):
+    return sum(len(excerpt['text'])
+               for choice in choices
+               for excerpt in choice.details.get('citations', ()))
+
+
+def enforce_quote_budget(choices, budget):
+    """跨场次轮询裁剪，使整份引文不超过字符预算。
+
+    每轮从当前引文最长的约定末尾丢弃一整句（该约定内优先级最低的一句），
+    从而在预算受挤时尽量保住每个场次至少一句，且绝不切断原文区间。
+    单句本身超过预算时无法再分，保留该句以维持逐字可核对性。
+    """
+    if budget is None:
+        return choices
+    trimmed = [replace(choice, details={**choice.details,
+                                        'citations': tuple(choice.details.get('citations', ()))})
+               for choice in choices]
+    while total_quote_chars(trimmed) > budget:
+        movable = [choice for choice in trimmed if len(choice.details['citations']) > 1]
+        if not movable:
+            break
+        donor = max(movable, key=lambda choice: total_quote_chars([choice]))
+        kept = donor.details['citations'][:-1]
+        trimmed[trimmed.index(donor)] = replace(donor,
+                                                details={**donor.details, 'citations': kept})
+    return trimmed
+
+
 def compile_result(frame, query, retrieved, decided):
     offered = len(decided.allowed)
     kept = min(offered,frame.size)
-    slices = [(choice,index) for index,choice in enumerate(decided.allowed,1) if index<=kept]
+    survivors = enforce_quote_budget(decided.allowed[:kept], query.facts.get('quote_budget'))
+    slices = [(choice,index) for index,choice in enumerate(survivors,1)]
     output = [delivery_view(choice,rating) for choice,rating in slices]
     withheld = Counter()
     for violation in decided.withheld:
@@ -32,7 +62,7 @@ def compile_result(frame, query, retrieved, decided):
 
 
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from .contracts import Receipt
 from ..primitives import Problem
